@@ -28,6 +28,11 @@ dependencies = [
     "slowapi>=0.1.9",
     "python-dotenv>=1.0",
     "sentry-sdk[fastapi]>=2.0",
+    # File uploads (multipart/form-data) and text extraction from attachments.
+    "python-multipart>=0.0.9",
+    "pypdf>=4.0",
+    "python-docx>=1.1",
+    "Pillow>=10",
 ]
 
 [project.optional-dependencies]

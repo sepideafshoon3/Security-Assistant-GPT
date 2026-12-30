@@ -98,6 +98,7 @@ from fastapi.responses import JSONResponse
 from starlette.middleware.httpsredirect import HTTPSRedirectMiddleware
 
 from src.api.auth_routes import router as auth_router
+from src.api.routers.attachments import router as attachments_router
 from src.api.routers.chat import router as chat_router
 from src.api.routers.conversations import router as conversations_router
 from src.api.routers.online_learning import router as online_learning_router
@@ -258,17 +259,18 @@ app.add_middleware(
 )
 app.include_router(auth_router)
 app.include_router(chat_router)
+app.include_router(attachments_router)
 app.include_router(conversations_router)
 app.include_router(projects_router)
 app.include_router(online_learning_router)
 
 # /exploit/* is lab-only tooling that asks the LLM to synthesize working
-# exploit code + run instructions. It is NOT gated by PolicyEngine today
-# (that only exists on the CLI path), has no rate limit of its own, and
-# has no role check beyond "any authenticated user" -- so it stays off
-# unless explicitly opted into for local/lab use. Do not set this to "1"
-# on a public deploy (e.g. render.yaml) until it has real policy-engine
-# gating, human-approval, and rate limiting. See DEPLOY.md.
+# exploit code + run instructions. It is checked against the PolicyEngine
+# (config/policies/actions-allowed.yaml) and rate limited (RATE_LIMIT_EXPLOIT),
+# but "requires human approval" is only logged, not enforced, and there is no
+# role check beyond "any authenticated user" -- so it stays off unless
+# explicitly opted into for local/lab use. Do not set this to "1" on a public
+# deploy (e.g. render.yaml). See DEPLOY.md.
 if os.getenv("ENABLE_EXPLOIT_ROUTER", "0").strip().lower() in ("1", "true", "yes"):
     from src.api.routers.exploit import router as exploit_router
 

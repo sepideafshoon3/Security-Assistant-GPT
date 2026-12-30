@@ -51,7 +51,7 @@ export function UserMenu({ email, plan = "Free", onLogout }: UserMenuProps) {
             className="w-full flex items-center gap-2.5 px-3 py-2.5 text-sm text-fg-secondary hover:bg-secondary transition-colors text-left"
           >
             <LogOut className="w-4 h-4" aria-hidden />
-            logout
+            Log out
           </button>
         </div>
       )}

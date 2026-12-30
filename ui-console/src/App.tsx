@@ -22,6 +22,8 @@ import {
   setConversationPinned,
   setConversationProject,
   fetchProjects,
+  fetchMessages,
+  type BackendFullMessage,
   createProject,
   renameProject,
   deleteProject,
@@ -32,12 +34,23 @@ export interface Project {
   id: string;
   name: string;
 }
+export interface MessageAttachment {
+  id: string;
+  filename: string;
+  contentType: string;
+  sizeBytes: number;
+  kind: "image" | "file";
+  /** Local object URL for an image this tab just uploaded. */
+  previewUrl?: string;
+}
+
 export interface Message {
   id: string;
   text: string;
   sender: "user" | "contact";
   timestamp: Date;
   failed?: boolean;
+  attachments?: MessageAttachment[];
 }
 
 export interface Conversation {
@@ -49,6 +62,24 @@ export interface Conversation {
   status?: "clean" | "findings" | "critical"; // TODO: source from backend scan results
   pinned?: boolean;
   projectId?: string | null;
+  /** True once the full history has been fetched (the list only has the last few). */
+  historyLoaded?: boolean;
+}
+
+function mapBackendMessage(m: BackendFullMessage): Message {
+  return {
+    id: m.id,
+    text: m.content,
+    sender: m.role === "user" ? "user" : "contact",
+    timestamp: m.created_at ? new Date(m.created_at) : new Date(),
+    attachments: (m.attachments ?? []).map((a) => ({
+      id: a.id,
+      filename: a.filename,
+      contentType: a.content_type,
+      sizeBytes: a.size_bytes,
+      kind: a.kind,
+    })),
+  };
 }
 
 function deriveStatus(text: string): Conversation["status"] {
@@ -290,6 +321,29 @@ export default function App() {
     // Only re-run on auth changes; reattachToGeneration only uses stable setState helpers.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [auth.isAuthenticated]);
+  // The conversation list only carries each chat's last few messages; fetch
+  // the whole history when a conversation is opened.
+  const historyRequestedRef = useRef<Set<string>>(new Set());
+  const selectedHistoryLoaded = selectedConversation?.historyLoaded ?? false;
+  const selectedIsProcessing =
+    !!selectedConversationId && processingConversationIds.has(selectedConversationId);
+  useEffect(() => {
+    const id = selectedConversationId;
+    if (!id || id.startsWith("tmp-") || selectedHistoryLoaded || selectedIsProcessing) return;
+    if (historyRequestedRef.current.has(id)) return;
+    historyRequestedRef.current.add(id);
+    fetchMessages(id)
+      .then((msgs) => {
+        setConversations((prev) =>
+          prev.map((c) =>
+            c.id === id ? { ...c, messages: msgs.map(mapBackendMessage), historyLoaded: true } : c,
+          ),
+        );
+      })
+      .catch((e) => console.error("[history] load failed", e))
+      .finally(() => historyRequestedRef.current.delete(id));
+  }, [selectedConversationId, selectedHistoryLoaded, selectedIsProcessing]);
+
   const handleNewConversation = () => {
     setError(null);
     setErrorRetry(null);
@@ -414,9 +468,9 @@ export default function App() {
     }
   };
 
-  const handleSendMessage = async (text: string) => {
+  const handleSendMessage = async (text: string, attachments: MessageAttachment[] = []) => {
     const trimmed = text.trim();
-    if (!trimmed) return;
+    if (!trimmed && attachments.length === 0) return;
 
     if (!auth.isAuthenticated) {
       setAuthModal({ open: true, mode: "login" });
@@ -431,7 +485,9 @@ export default function App() {
       text: trimmed,
       sender: "user",
       timestamp: now,
+      attachments,
     };
+    const preview = trimmed || attachments.map((a) => a.filename).join(", ");
 
     const current = selectedConversation;
     const isNewConversation = !current;
@@ -445,9 +501,10 @@ export default function App() {
       const tempConv: Conversation = {
         id: localId,
         title: "New Conversation",
-        lastMessage: trimmed,
+        lastMessage: preview,
         timestamp: now,
         messages: [userMessage],
+        historyLoaded: true,
       };
       setConversations((prev) => [...prev, tempConv]);
       setSelectedConversationId(localId);
@@ -458,7 +515,7 @@ export default function App() {
             ? {
                 ...conv,
                 messages: [...conv.messages, userMessage],
-                lastMessage: trimmed,
+                lastMessage: preview,
                 timestamp: now,
               }
             : conv,
@@ -540,7 +597,7 @@ export default function App() {
           // "done" needs no handling here — the try block below falls
           // through once streamChat's promise resolves.
         },
-        { signal: controller.signal },
+        { signal: controller.signal, attachmentIds: attachments.map((a) => a.id) },
       );
 
       setIsLoading(false);
@@ -551,8 +608,15 @@ export default function App() {
         const refreshed = await fetchConversations();
         const finalSummary = refreshed.find((c) => c.conversation_id === activeId);
         if (finalSummary) {
-          const finalConv = mapBackendConversationToConversation(finalSummary);
-          setConversations((prev) => prev.map((conv) => (conv.id === activeId ? finalConv : conv)));
+          // Keep the messages already on screen; only pick up the title etc.
+          const fresh = mapBackendConversationToConversation(finalSummary);
+          setConversations((prev) =>
+            prev.map((conv) =>
+              conv.id === activeId
+                ? { ...fresh, messages: conv.messages, historyLoaded: conv.historyLoaded }
+                : conv,
+            ),
+          );
         }
       }
     } catch (e) {
@@ -566,7 +630,7 @@ export default function App() {
         console.error(e);
         const friendly = getFriendlyErrorMessage(e);
         setError(friendly);
-        setErrorRetry(() => () => handleSendMessage(trimmed));
+        setErrorRetry(() => () => handleSendMessage(trimmed, attachments));
         setConversations((prev) =>
           prev.map((c) =>
             c.id === activeId
@@ -607,7 +671,7 @@ export default function App() {
       ),
     );
 
-    handleSendMessage(target.text);
+    handleSendMessage(target.text, target.attachments ?? []);
   };
 
   if (auth.isCheckingSession) {
@@ -741,6 +805,8 @@ export default function App() {
         onClose={() => setAuthModal((s) => ({ ...s, open: false }))}
         onLogin={auth.login}
         onSignup={auth.signup}
+        onCompleteVerifiedSignup={auth.completeVerifiedSignup}
+        onResetPassword={auth.resetPassword}
       />
     </div>
   );

@@ -44,9 +44,8 @@ services:
       # possibly coarse; raise to 2 only after verifying -- see DEPLOY.md.
       - key: TRUSTED_PROXY_HOPS
         value: "1"
-      # /exploit/* is lab-only and unguarded (no PolicyEngine, no
-      # human-approval, no dedicated rate limit) -- keep this off on any
-      # public deploy. See DEPLOY.md.
+      # /exploit/* is lab-only (human approval is only logged, not
+      # enforced) -- keep this off on any public deploy. See DEPLOY.md.
       - key: ENABLE_EXPLOIT_ROUTER
         value: "0"
       # Secrets Render shouldn't generate or guess. Render asks for these
@@ -55,6 +54,24 @@ services:
       # deploy). sync: false means "Blueprint won't touch this value once
       # it's set", so later changes in the dashboard stick.
       - key: OPENAI_API_KEY
+        sync: false
+      # Which model, and where. Leave OPENAI_BASE_URL empty for OpenAI
+      # itself; e.g. https://integrate.api.nvidia.com/v1 for NVIDIA.
+      - key: OPENAI_BASE_URL
+        sync: false
+      - key: LLM_MODEL
+        sync: false
+      # Email (verification codes, password reset). With SMTP_HOST empty
+      # no email is sent and sign-up doesn't ask for a code.
+      - key: SMTP_HOST
+        sync: false
+      - key: SMTP_PORT
+        sync: false
+      - key: SMTP_USER
+        sync: false
+      - key: SMTP_PASSWORD
+        sync: false
+      - key: SMTP_FROM
         sync: false
       - key: SENTRY_DSN
         sync: false

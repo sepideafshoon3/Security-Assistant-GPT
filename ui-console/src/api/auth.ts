@@ -1,4 +1,4 @@
-import { API_BASE } from "./chat";
+import { API_BASE, extractErrorDetail } from "./chat";
 
 export interface UserPublic {
   id: string;
@@ -8,6 +8,12 @@ export interface UserPublic {
 export interface AuthResponse {
   access_token: string;
   user: UserPublic;
+}
+
+export interface AuthConfig {
+  signup_enabled: boolean;
+  email_verification_required: boolean;
+  password_reset_enabled: boolean;
 }
 
 const TOKEN_KEY = "sa_access_token";
@@ -37,40 +43,80 @@ export function clearAuth(): void {
   localStorage.removeItem(USER_KEY);
 }
 
-async function parseAuthResponse(res: Response): Promise<AuthResponse> {
-  const text = await res.text();
-  if (!res.ok) {
-    let detail = text;
-    try {
-      detail = JSON.parse(text)?.detail ?? text;
-    } catch {
-      // keep raw text
-    }
-    throw new Error(detail || `Request failed (${res.status})`);
+async function postJson<T>(path: string, body: unknown): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+  } catch {
+    throw new Error("Can't reach the server. Check your connection and try again.");
   }
-  return JSON.parse(text) as AuthResponse;
+  const text = await res.text();
+  if (!res.ok) throw new Error(extractErrorDetail(text, res.status));
+  return JSON.parse(text) as T;
 }
 
-export async function signup(email: string, password: string): Promise<AuthResponse> {
-  const res = await fetch(`${API_BASE}/auth/signup`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, password }),
-  });
-  const auth = await parseAuthResponse(res);
+async function authenticate(path: string, body: unknown): Promise<AuthResponse> {
+  const auth = await postJson<AuthResponse>(path, body);
   persistAuth(auth);
   return auth;
 }
 
-export async function login(email: string, password: string): Promise<AuthResponse> {
-  const res = await fetch(`${API_BASE}/auth/login`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ email, password }),
+const DEFAULT_CONFIG: AuthConfig = {
+  signup_enabled: true,
+  email_verification_required: false,
+  password_reset_enabled: false,
+};
+
+export async function fetchAuthConfig(): Promise<AuthConfig> {
+  try {
+    const res = await fetch(`${API_BASE}/auth/config`);
+    if (!res.ok) return DEFAULT_CONFIG;
+    return { ...DEFAULT_CONFIG, ...(await res.json()) };
+  } catch {
+    return DEFAULT_CONFIG;
+  }
+}
+
+export function signup(email: string, password: string): Promise<AuthResponse> {
+  return authenticate("/auth/signup", { email, password });
+}
+
+export function login(email: string, password: string): Promise<AuthResponse> {
+  return authenticate("/auth/login", { email, password });
+}
+
+/** Step 1 of email-verified sign-up: email a 6-digit code. */
+export function requestSignupCode(email: string): Promise<{ resend_after: number }> {
+  return postJson("/auth/signup/request-code", { email });
+}
+
+/** Steps 2+3: check the code, then create the account. */
+export async function completeVerifiedSignup(
+  email: string,
+  code: string,
+  password: string,
+): Promise<AuthResponse> {
+  const { signup_token } = await postJson<{ signup_token: string }>("/auth/signup/verify-code", {
+    email,
+    code,
   });
-  const auth = await parseAuthResponse(res);
-  persistAuth(auth);
-  return auth;
+  return authenticate("/auth/signup/complete", { signup_token, password });
+}
+
+export function requestPasswordReset(email: string): Promise<{ resend_after: number }> {
+  return postJson("/auth/password/forgot", { email });
+}
+
+export function resetPassword(
+  email: string,
+  code: string,
+  newPassword: string,
+): Promise<AuthResponse> {
+  return authenticate("/auth/password/reset", { email, code, new_password: newPassword });
 }
 
 export async function fetchMe(): Promise<UserPublic> {

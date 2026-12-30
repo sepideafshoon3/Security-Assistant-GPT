@@ -18,7 +18,12 @@ from openai import OpenAI
 from src.llm.config import LLMConfig
 from src.llm.llm_logging import setup_daily_llm_logger
 from src.llm.model_config import get_chat_model
-from src.llm.openai_client import OpenAILLMAdvisor, log_method
+from src.llm.openai_client import (
+    OpenAILLMAdvisor,
+    log_method,
+    normalize_chat_messages,
+    prompt_mode,
+)
 from src.prompts.layers import build_secure_chat_messages
 
 logger = logging.getLogger(__name__)
@@ -120,8 +125,19 @@ def _validate_messages(messages: list[dict[str, str]]) -> list[dict[str, str]]:
             logger.warning(f"Invalid role detected: {role}")
             role = "user"  # Default to user for safety
 
-        # Sanitize content
-        content = str(msg.get("content", "")).strip()
+        # Sanitize content (text parts only for multimodal messages)
+        raw = msg.get("content", "")
+        if isinstance(raw, list):
+            parts = []
+            for part in raw:
+                if isinstance(part, dict) and part.get("type") == "text":
+                    text = _sanitize_user_input(str(part.get("text", ""))) or ""
+                    parts.append({"type": "text", "text": text})
+                elif isinstance(part, dict):
+                    parts.append(part)
+            sanitized.append({"role": role, "content": parts})
+            continue
+        content = str(raw).strip()
         content = _sanitize_user_input(content) or ""
 
         sanitized.append({"role": role, "content": content})
@@ -232,15 +248,17 @@ class XaiLLMAdvisor(OpenAILLMAdvisor):
         engine = get_router().get_prompt_engine("xai")
 
         # The renderer will also sanitize, but this is defense in depth
-        return build_secure_chat_messages(
-            conversation_messages=sanitized_messages,
-            security_mode=True,
-            api_system_prompt=sanitized_system,
-            api_user_message=sanitized_user,
-            dark_recon_ctx=sanitized_dark,
-            mode="multi",
-            engine=engine,
-            provider="xai",
+        return normalize_chat_messages(
+            build_secure_chat_messages(
+                conversation_messages=sanitized_messages,
+                security_mode=True,
+                api_system_prompt=sanitized_system,
+                api_user_message=sanitized_user,
+                dark_recon_ctx=sanitized_dark,
+                mode=prompt_mode(),
+                engine=engine,
+                provider="xai",
+            )
         )
 
     def _get_search_query_prompt(self) -> str:

@@ -13,6 +13,12 @@ from fastapi.responses import Response, StreamingResponse
 from sqlalchemy.orm import Session
 from starlette.concurrency import run_in_threadpool
 
+from src.api.attachments import (
+    build_llm_messages,
+    has_images,
+    max_files_per_message,
+    vision_mode,
+)
 from src.api.generation import (
     Generation,
     GenerationAlreadyRunningError,
@@ -24,9 +30,15 @@ from src.api.state import (
     online_learning_dispatcher,
     resolve_llm_advisor,
 )
-from src.db.models import Conversation, GenerationJob, Message, User
+from src.db.models import Attachment, Conversation, Message, User
 from src.db.session import SessionLocal, get_db
 from src.learning.online_learning_events import ChatTurnEvent
+from src.llm.stream_utils import (
+    filter_reasoning,
+    friendly_llm_error,
+    stream_with_image_fallback,
+    strip_reasoning,
+)
 from src.prompts.task_prompts import build_title_gen_messages
 from src.security.audit import audit_log
 from src.security.auth import get_current_user
@@ -50,7 +62,10 @@ async def _maybe_generate_title(
             advisor.secure_chat,
             messages=build_title_gen_messages(first_user_message),
         )
-        title = raw_title.strip().strip('"')
+        title = strip_reasoning(raw_title or "").splitlines()[0:1]
+        title = (title[0] if title else "").strip().strip("\"'`*#").strip()
+        if title.lower().startswith("title:"):
+            title = title[6:].strip()
         if title:
             conversation.title = title[:255]
             conversation.title_is_generated = False
@@ -89,6 +104,7 @@ def _persist_reply(conversation_id: str, content: str) -> None:
     Opens its own session: the request-scoped one from ``get_db`` is closed
     by the time a refreshed/disconnected client's generation finishes.
     """
+    content = strip_reasoning(content)
     if not content:
         return
     with SessionLocal() as db:
@@ -240,10 +256,16 @@ async def chat(
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ) -> StreamingResponse:
-    data: dict[str, Any] = await request.json()
+    try:
+        data: Any = await request.json()
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid JSON body.") from None
+    if not isinstance(data, dict):
+        raise HTTPException(status_code=400, detail="Invalid JSON body.")
     conversation_id: str | None = data.get("conversation_id")
-    raw_messages: list[dict[str, Any]] = data.get("messages", [])
-    advisor = resolve_llm_advisor(data.get("model") if isinstance(data, dict) else None)
+    raw_messages: list[Any] = data.get("messages") or []
+    raw_attachment_ids: list[Any] = data.get("attachment_ids") or []
+    advisor = resolve_llm_advisor(data.get("model"))
 
     if (
         advisor is None
@@ -254,21 +276,42 @@ async def chat(
             status_code=503, detail="LLM chat is disabled or unavailable."
         )
 
-    new_messages: list[dict[str, str]] = []
-    for m in raw_messages:
-        if not isinstance(m, dict):
-            continue
-        role = str(m.get("role", "user"))
-        content = str(m.get("content", ""))
-        if content:
-            new_messages.append({"role": role, "content": content})
+    # Only the newest user message is taken from the client; the history
+    # always comes from the database, so a client can't rewrite it.
+    user_text = ""
+    for m in reversed(raw_messages):
+        if isinstance(m, dict) and str(m.get("role", "user")) == "user":
+            user_text = str(m.get("content") or "").strip()
+            break
 
-    if not new_messages:
+    attachment_ids = [str(a) for a in raw_attachment_ids if a][:100]
+    if len(attachment_ids) > max_files_per_message():
+        raise HTTPException(
+            status_code=400,
+            detail=f"You can attach at most {max_files_per_message()} files per message.",
+        )
+    attachments: list[Attachment] = []
+    if attachment_ids:
+        attachments = (
+            db.query(Attachment)
+            .filter(
+                Attachment.id.in_(attachment_ids),
+                Attachment.user_id == current_user.id,
+                Attachment.message_id.is_(None),
+            )
+            .all()
+        )
+        if len(attachments) != len(set(attachment_ids)):
+            raise HTTPException(
+                status_code=400,
+                detail="One or more attachments are missing or were already sent. "
+                "Please attach them again.",
+            )
+        order = {aid: i for i, aid in enumerate(attachment_ids)}
+        attachments.sort(key=lambda a: order[a.id])
+
+    if not user_text and not attachments:
         raise HTTPException(status_code=400, detail="No valid messages provided.")
-
-    last_user_msg = next(
-        (m for m in reversed(new_messages) if m["role"] == "user"), new_messages[-1]
-    )
 
     conversation: Conversation | None = None
     if conversation_id:
@@ -296,35 +339,53 @@ async def chat(
         db.commit()
         db.refresh(conversation)
 
-    history = [{"role": m.role, "content": m.content} for m in conversation.messages]
-    llm_messages = history + [last_user_msg]
+    num_history = len(conversation.messages)
 
-    db.add(
-        Message(
-            conversation_id=conversation.id,
-            role="user",
-            content=last_user_msg["content"],
-        )
+    user_message = Message(
+        conversation_id=conversation.id,
+        role="user",
+        content=user_text,
     )
+    db.add(user_message)
+    db.flush()
+    for att in attachments:
+        att.message_id = user_message.id
     conversation.updated_at = datetime.now(UTC)
     db.commit()
+    db.refresh(conversation)
+
+    stored = list(conversation.messages)
+    mode = vision_mode()
+    llm_messages = build_llm_messages(stored, include_images=mode != "off")
+    text_only = None
+    if mode == "auto" and has_images(llm_messages):
+
+        def text_only() -> list[dict[str, Any]]:
+            return build_llm_messages(stored, include_images=False)
 
     audit_log(
         "chat_request",
         {
             "conversation_id": conversation.id,
             "user_id": current_user.id,
-            "num_history_messages": len(history),
+            "num_history_messages": num_history,
+            "num_attachments": len(attachments),
             "uses_knowledge_file": False,
         },
     )
 
     conversation_pk = conversation.id
-    first_user_text = llm_messages[-1]["content"]
+    first_user_text = user_text or ", ".join(a.filename for a in attachments)
+
+    def make_stream(msgs: list[dict[str, Any]]):
+        return advisor.secure_chat_stream(messages=msgs)
+
     try:
         gen = generation_manager.start(
             conversation_pk,
-            advisor.secure_chat_stream(messages=llm_messages),
+            filter_reasoning(
+                stream_with_image_fallback(make_stream, llm_messages, text_only)
+            ),
             persist=lambda text: _persist_reply(conversation_pk, text),
             after=(
                 (lambda: _auto_title(conversation_pk, advisor, first_user_text))
@@ -342,37 +403,6 @@ async def chat(
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache"},
     )
-
-
-# ============================================================
-# Legacy job-status routes — no longer written to by /chat.
-# Left in place (harmless, unused for new chats) until the frontend's
-# poll-based consumer is removed in Task 2; then GenerationJob and
-# these two routes can be deleted together in one cleanup commit.
-# ============================================================
-
-
-@router.get("/chat/jobs/{job_id}")
-async def get_chat_job(
-    job_id: str,
-    current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
-) -> dict[str, Any]:
-    job = (
-        db.query(GenerationJob)
-        .filter(GenerationJob.id == job_id, GenerationJob.user_id == current_user.id)
-        .first()
-    )
-    if job is None:
-        raise HTTPException(status_code=404, detail="Job not found")
-
-    return {
-        "job_id": job.id,
-        "conversation_id": job.conversation_id,
-        "status": job.status,
-        "reply": job.result_text,
-        "error": job.error_message,
-    }
 
 
 # ============================================================
@@ -455,8 +485,9 @@ async def openai_compatible_chat(
         logger.exception(
             "[openai_chat] secure_chat failed | id=%s error=%r", conversation_id, e
         )
-        raise HTTPException(status_code=500, detail=f"LLM chat failed: {e}") from e
+        raise HTTPException(status_code=502, detail=friendly_llm_error(e)) from e
 
+    reply_text = strip_reasoning(reply_text)
     chat_memory.append_turn(
         current_user.id,
         conversation_id,

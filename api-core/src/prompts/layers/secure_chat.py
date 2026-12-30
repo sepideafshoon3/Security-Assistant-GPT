@@ -16,17 +16,19 @@ def _env_prompt_mode() -> str:
     """Read prompting mode from environment.
 
     Values:
-      - ``multi`` (default): discrete system messages per layer
-      - ``single``: merge same-role layers into one system + user
+      - ``single`` (default): all system layers merged into one system
+        message. Works with every chat template.
+      - ``multi``: one system message per layer (some open models reject or
+        ignore all but the first system message).
     """
     raw = (
-        (os.getenv("MRROBOT_PROMPT_MODE") or os.getenv("PROMPT_MODE") or "multi")
+        (os.getenv("PROMPT_MODE") or os.getenv("MRROBOT_PROMPT_MODE") or "single")
         .strip()
         .lower()
     )
     if raw in {"single", "multi"}:
         return raw
-    return "multi"
+    return "single"
 
 
 def _env_include_grok() -> bool:

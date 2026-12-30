@@ -5,6 +5,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 
+from src.api.attachments import attachment_public
 from src.api.schemas.schemas import ConversationRenameRequest
 from src.core.models import ConversationSummary
 from src.db.models import Conversation, GenerationJob, Project, User
@@ -47,6 +48,30 @@ async def list_conversations(
         )
 
     return {"conversations": [s.model_dump() for s in summaries]}
+
+
+@router.get("/conversations/{conversation_id}/messages")
+async def list_messages(
+    conversation_id: str,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+) -> dict[str, Any]:
+    """The full history of one conversation (the list endpoint above only
+    carries the last few messages, for the sidebar)."""
+    conversation = _get_owned_conversation_or_404(conversation_id, current_user, db)
+    return {
+        "conversation_id": conversation.id,
+        "messages": [
+            {
+                "id": m.id,
+                "role": m.role,
+                "content": m.content,
+                "created_at": m.created_at,
+                "attachments": [attachment_public(a) for a in m.attachments],
+            }
+            for m in conversation.messages
+        ],
+    }
 
 
 @router.get("/conversations/{conversation_id}/active-job")

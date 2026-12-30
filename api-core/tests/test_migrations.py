@@ -42,7 +42,7 @@ def _version(url: str) -> str:
 def test_fresh_database_matches_models(db_url):
     run_migrations(db_url)
 
-    assert _version(db_url) == "0002"
+    assert _version(db_url) == "0003"
     assert _schema_diff(db_url) == []
 
 
@@ -50,7 +50,7 @@ def test_upgrade_is_idempotent(db_url):
     run_migrations(db_url)
     run_migrations(db_url)
 
-    assert _version(db_url) == "0002"
+    assert _version(db_url) == "0003"
 
 
 def test_downgrade_to_base_removes_everything(db_url):
@@ -81,7 +81,7 @@ def test_pre_alembic_database_is_adopted_without_data_loss(db_url):
 
     run_migrations(db_url)
 
-    assert _version(db_url) == "0002"
+    assert _version(db_url) == "0003"
     assert _schema_diff(db_url) == []
     engine = create_engine(db_url)
     with engine.connect() as conn:

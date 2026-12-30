@@ -9,9 +9,12 @@ default and must stay off on any public deployment (see [DEPLOY.md](DEPLOY.md)).
 
 ## What's in it
 
-- **Web console** (`ui-console/`): sign up / log in, streaming chat with a Stop
-  button, replies that keep generating if you refresh the page, conversations you can
-  rename, delete and pin, projects (folders) and sidebar search.
+- **Web console** (`ui-console/`): sign up / log in (with an emailed code once SMTP
+  is set up) and password reset, streaming chat with a Stop button, Markdown replies
+  (tables, code with copy), Persian/RTL text, attachments (images, PDF, Word, code
+  and text files: button, drag-and-drop or paste), replies that keep generating if
+  you refresh the page, conversations you can rename, delete and pin, projects
+  (folders) and sidebar search.
 - **API** (`api-core/`): JWT auth, per-user conversations and projects, rate limiting,
   Alembic-managed SQLite/Postgres schema, structured logging, optional Sentry.
 - **Lab CLI** (`api-core/src/cli`): policy-gated static analysis of a repository
@@ -101,6 +104,49 @@ development). The ones you are most likely to touch; see
 
 The frontend has one setting, `VITE_API_BASE_URL`. It is baked in **at build time**,
 so changing it means rebuilding the frontend, not just restarting it.
+
+## Switching the model
+
+The API talks to any OpenAI-compatible endpoint. To change model or provider you
+normally change only these lines in `api-core/.env` and restart:
+
+```bash
+OPENAI_API_KEY=...
+OPENAI_BASE_URL=https://integrate.api.nvidia.com/v1   # unset for api.openai.com
+LLM_MODEL=nvidia/nemotron-3.5-lightning-30b-a3b
+# LLM_MAX_TOKENS=4096          # keep within the model's limit
+# LLM_SUPPORTS_VISION=auto     # 0 for a text-only model
+# LLM_MAX_CONTEXT_CHARS=120000 # lower for small-context models
+```
+
+Things that make swaps safe without code changes:
+
+- The system prompt is sent as **one** system message (`PROMPT_MODE=single`), which
+  every chat template accepts.
+- `<think>…</think>` reasoning that open models put in their answer is removed.
+- If a model can't read images, the request is retried automatically without them
+  and the model is told an image was attached.
+- Provider errors (bad key, unknown model, context too long, rate limit) are shown to
+  the user in plain words instead of a stack trace.
+- The prompts themselves are in `api-core/src/prompts/layers/registry.py`
+  (`ROOT_PROMPT`, `STYLE_PROMPT`, `POLICY_PROMPT`); see `src/prompts/CHANGELOG.md`.
+
+## Email (verification codes, password reset)
+
+Set the SMTP variables in `api-core/.env` (or in the Render dashboard):
+
+```bash
+SMTP_HOST=smtp.gmail.com
+SMTP_PORT=587                  # 465 also works (implicit TLS)
+SMTP_USER=you@gmail.com
+SMTP_PASSWORD=xxxx xxxx xxxx xxxx   # Gmail: an App Password, not your login password
+SMTP_FROM=Security Assistant <you@gmail.com>
+```
+
+With `SMTP_HOST` set, sign-up asks for a 6-digit code sent by email
+(`EMAIL_VERIFICATION=auto`), and "Forgot password?" emails a reset code. Without it,
+nothing is sent: sign-up is one step and codes are printed in the API log, which is
+handy for local development.
 
 ## Database migrations (Alembic)
 

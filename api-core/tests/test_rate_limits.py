@@ -83,6 +83,23 @@ def test_signup_is_rate_limited(client):
     assert codes[n] == 429
 
 
+def test_exploit_generate_is_rate_limited(exploit_client, token, auth_headers):
+    n = _count(rate_limit.EXPLOIT_RATE_LIMIT)
+    body = {
+        "vuln_description": "reflected XSS in search box",
+        "target_stack": "php",
+        "exploit_goal": "proof of concept alert()",
+    }
+    codes = [
+        exploit_client.post(
+            "/exploit/generate", json=body, headers=auth_headers(token)
+        ).status_code
+        for _ in range(n + 1)
+    ]
+    assert 429 not in codes[:n]
+    assert codes[n] == 429
+
+
 def test_online_learning_build_dataset_is_rate_limited(client, token, auth_headers):
     n = _count(rate_limit.DATASET_BUILD_RATE_LIMIT)
     codes = [

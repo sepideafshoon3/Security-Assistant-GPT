@@ -1,4 +1,5 @@
 import { useState, useMemo, useRef, useEffect } from "react";
+import { toPreview } from "../utils/format";
 import type { Conversation, Project } from "../App";
 import {
   Search,
@@ -11,8 +12,6 @@ import {
   MoreHorizontal,
   Pin,
   PinOff,
-  Users,
-  Share2,
   Folder,
   FolderOpen,
   ChevronRight,
@@ -455,7 +454,9 @@ export function ConversationList({
           </div>
 
           {!isRenaming && (
-            <p className="text-sm text-fg-tertiary truncate pl-4">{conversation.lastMessage}</p>
+            <p className="text-sm text-fg-tertiary truncate pl-4" dir="auto">
+              {toPreview(conversation.lastMessage)}
+            </p>
           )}
         </button>
 
@@ -540,16 +541,6 @@ export function ConversationList({
                   }}
                   onCreateProject={onCreateProject}
                 />
-
-                <DropdownMenuItem disabled title="Coming soon">
-                  <Users className="w-3.5 h-3.5" aria-hidden />
-                  Add to group
-                </DropdownMenuItem>
-
-                <DropdownMenuItem disabled title="Coming soon">
-                  <Share2 className="w-3.5 h-3.5" aria-hidden />
-                  Share
-                </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
           </div>
@@ -903,14 +894,14 @@ export function ConversationList({
           ) : (
             <div className="p-3 border-t border-border space-y-2.5">
               <p className="text-xs text-fg-faint leading-relaxed">
-                برای دیدن گفتگوهای ذخیره‌شده و ادامه‌ی بررسی‌هات وارد شو.
+                Log in to keep your conversations and pick up where you left off.
               </p>
 
               <button
                 onClick={onLoginClick}
                 className="w-full h-8 rounded-lg border border-border text-fg-secondary text-sm hover:bg-secondary transition-colors"
               >
-                ورود
+                Log in
               </button>
             </div>
           )}

@@ -54,13 +54,13 @@ def build_secure_chat_stack(
     # bump a layer's version here whenever its registry content_ref changes.
     layers: list[PromptLayerConfig] = [
         _sys("root", order=10, content_ref="root").model_copy(
-            update={"version": "1.0.0"}
+            update={"version": "2.0.0"}
         ),
         _sys("style", order=20, content_ref="style").model_copy(
-            update={"version": "1.0.0"}
+            update={"version": "2.0.0"}
         ),
         _sys("policy", order=30, content_ref="policy", priority=100).model_copy(
-            update={"version": "1.0.0"}
+            update={"version": "2.0.0"}
         ),
     ]
 

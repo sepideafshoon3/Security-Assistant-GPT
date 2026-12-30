@@ -4,7 +4,7 @@ import uuid
 from datetime import UTC, datetime
 from uuid import uuid4
 
-from sqlalchemy import DateTime, ForeignKey, Index, String, Text
+from sqlalchemy import DateTime, ForeignKey, Index, Integer, LargeBinary, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from src.db.session import Base
@@ -140,6 +140,12 @@ class Message(Base):
     )
 
     conversation: Mapped[Conversation] = relationship(back_populates="messages")
+    attachments: Mapped[list[Attachment]] = relationship(
+        back_populates="message",
+        passive_deletes=True,
+        order_by="Attachment.created_at",
+        lazy="selectin",
+    )
 
     __table_args__ = (
         Index(
@@ -179,11 +185,57 @@ class GenerationJob(Base):
     )
 
 
+class Attachment(Base):
+    """A file the user uploaded to send with a chat message.
+
+    Uploaded first (``POST /attachments``) with ``message_id`` NULL, then
+    linked to the user message it was sent with. Bytes live in the database
+    rather than on local disk so they survive redeploys on hosts with an
+    ephemeral filesystem (Render, Fly, ...). ``text_content`` holds the text
+    extracted from text/code/PDF/DOCX files; that is what the model reads.
+    """
+
+    __tablename__ = "attachments"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    message_id: Mapped[str | None] = mapped_column(
+        String(36), ForeignKey("messages.id", ondelete="CASCADE"), nullable=True
+    )
+    filename: Mapped[str] = mapped_column(String(255), nullable=False)
+    content_type: Mapped[str] = mapped_column(String(127), nullable=False)
+    size_bytes: Mapped[int] = mapped_column(Integer, nullable=False)
+    kind: Mapped[str] = mapped_column(String(16), nullable=False)  # image | file
+    text_content: Mapped[str | None] = mapped_column(Text, nullable=True)
+    # Deferred: loaded only when actually read (download / sending an image).
+    data: Mapped[bytes | None] = mapped_column(
+        LargeBinary, nullable=True, deferred=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow
+    )
+
+    message: Mapped[Message | None] = relationship(back_populates="attachments")
+
+    __table_args__ = (
+        Index("ix_attachments_message_id", "message_id"),
+        Index("ix_attachments_user_id_created_at", "user_id", "created_at"),
+    )
+
+
 class EmailVerification(Base):
+    """A one-time emailed code (sign-up verification or password reset)."""
+
     __tablename__ = "email_verifications"
 
     id: Mapped[str] = mapped_column(primary_key=True, default=lambda: str(uuid4()))
     email: Mapped[str] = mapped_column(index=True)
+    # "signup" | "reset"
+    purpose: Mapped[str] = mapped_column(
+        String(16), default="signup", server_default="signup"
+    )
     code_hash: Mapped[str] = mapped_column()
     attempts: Mapped[int] = mapped_column(default=0)
     expires_at: Mapped[datetime] = mapped_column()

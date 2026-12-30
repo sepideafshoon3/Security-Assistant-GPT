@@ -40,6 +40,15 @@ class LLMConfig(BaseModel):
     provider: str | None = None
 
 
+def _env_float(name: str, default: object) -> float:
+    raw = (os.getenv(name) or "").strip()
+    try:
+        return float(raw) if raw else float(default)  # type: ignore[arg-type]
+    except ValueError:
+        logger.warning("%s=%r is not a number; using %s", name, raw, default)
+        return float(default)  # type: ignore[arg-type]
+
+
 def load_llm_config(config_dir: Path) -> LLMConfig:
     import yaml
 
@@ -59,7 +68,13 @@ def load_llm_config(config_dir: Path) -> LLMConfig:
     provider = env_provider or (str(yaml_provider).strip() if yaml_provider else None)
 
     # Hard-cap: values like 999999… break some providers and bloat logs.
-    raw_max = int(llm_cfg.get("max_tokens", 4096))
+    # LLM_MAX_TOKENS / MAX_OUTPUT_TOKENS env win over app.yaml.
+    env_max = (
+        os.getenv("LLM_MAX_TOKENS") or os.getenv("MAX_OUTPUT_TOKENS") or ""
+    ).strip()
+    raw_max = (
+        int(env_max) if env_max.isdigit() else int(llm_cfg.get("max_tokens", 4096))
+    )
     max_tokens = max(1, min(raw_max, 65536))
     if raw_max != max_tokens:
         logger.warning(
@@ -72,8 +87,8 @@ def load_llm_config(config_dir: Path) -> LLMConfig:
         enabled=bool(llm_cfg.get("enabled", False)),
         model=str(model),
         max_tokens=max_tokens,
-        temperature=float(llm_cfg.get("temperature", 0.2)),
-        top_p=float(llm_cfg.get("top_p", 1.0)),
+        temperature=_env_float("LLM_TEMPERATURE", llm_cfg.get("temperature", 0.2)),
+        top_p=_env_float("LLM_TOP_P", llm_cfg.get("top_p", 1.0)),
         assistant_id=(
             str(llm_cfg.get("assistant_id")).strip() or None
             if llm_cfg.get("assistant_id")
