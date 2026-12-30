@@ -1,24 +1,27 @@
 import { useState, useRef, useEffect } from "react";
-import { Send, Plus, Paperclip, X, FileText, Square } from "lucide-react";
+import { Send, Plus, Paperclip, Square, ImagePlus } from "lucide-react";
 import { cn } from "../ui/utils";
+import { PendingAttachmentList, type PendingAttachment } from "./Attachments";
 
-interface PendingAttachment {
-  id: string;
-  file: File;
-  previewUrl?: string;
-}
+export const FILE_ACCEPT =
+  ".pdf,.docx,.txt,.md,.csv,.tsv,.json,.jsonl,.yaml,.yml,.toml,.ini,.cfg,.conf,.env,.xml,.html,.css,.log,.sql," +
+  ".py,.js,.jsx,.mjs,.ts,.tsx,.java,.kt,.go,.rs,.c,.h,.cc,.cpp,.hpp,.cs,.rb,.php,.pl,.lua,.r,.swift,.dart," +
+  ".sh,.bash,.zsh,.ps1,.bat,.vue,.svelte,.sol,.tf,.hcl,.gradle,.ipynb,text/*";
 
 interface ChatInputProps {
   value: string;
   onChange: (value: string) => void;
   onSubmit: (e: React.FormEvent) => void;
   onKeyDown: (e: React.KeyboardEvent<HTMLTextAreaElement>) => void;
-  onFocus?: () => void; // ← فقط ? اضافه کن
+  onFocus?: () => void;
   textareaRef: React.RefObject<HTMLTextAreaElement | null>;
   showHint: boolean;
   disabled?: boolean;
   isGenerating?: boolean;
   onStop?: () => void;
+  attachments: PendingAttachment[];
+  onAddFiles: (files: File[]) => void;
+  onRemoveAttachment: (localId: string) => void;
 }
 
 export function ChatInput({
@@ -32,11 +35,18 @@ export function ChatInput({
   disabled,
   isGenerating,
   onStop,
+  attachments,
+  onAddFiles,
+  onRemoveAttachment,
 }: ChatInputProps) {
   const [isAttachMenuOpen, setIsAttachMenuOpen] = useState(false);
   const attachMenuRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
+
+  const isUploading = attachments.some((a) => a.status === "uploading");
+  const readyCount = attachments.filter((a) => a.status === "ready").length;
+  const canSend = !disabled && !isUploading && (!!value.trim() || readyCount > 0);
 
   useEffect(() => {
     if (!isAttachMenuOpen) return;
@@ -59,15 +69,6 @@ export function ChatInput({
   }, [isAttachMenuOpen]);
 
   useEffect(() => {
-    return () => {
-      pendingAttachments.forEach((a) => {
-        if (a.previewUrl) URL.revokeObjectURL(a.previewUrl);
-      });
-    };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  useEffect(() => {
     const textarea = textareaRef.current;
     if (textarea) {
       textarea.style.height = "auto";
@@ -76,57 +77,21 @@ export function ChatInput({
     }
   }, [value, textareaRef]);
 
-  const handleFilesSelected = (files: FileList | null) => {
-    if (!files) return;
-    const next: PendingAttachment[] = Array.from(files).map((file) => ({
-      id: `att-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-      file,
-      previewUrl: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined,
-    }));
-    setPendingAttachments((prev) => [...prev, ...next]);
+  const pickFiles = (input: HTMLInputElement | null) => {
+    setIsAttachMenuOpen(false);
+    input?.click();
   };
 
-  const removeAttachment = (id: string) => {
-    setPendingAttachments((prev) => {
-      const target = prev.find((a) => a.id === id);
-      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
-      return prev.filter((a) => a.id !== id);
-    });
+  const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    const files = Array.from(e.clipboardData.files ?? []);
+    if (files.length === 0) return;
+    e.preventDefault();
+    onAddFiles(files);
   };
 
   return (
     <div className="w-full">
-      {pendingAttachments.length > 0 && (
-        <div className="flex flex-wrap gap-2 mb-2 px-1">
-          {pendingAttachments.map((att) => (
-            <div
-              key={att.id}
-              className="relative flex items-center gap-2 bg-surface-panel/80 border border-border rounded-xl px-2 py-1.5 pr-7"
-            >
-              {att.previewUrl ? (
-                <img
-                  src={att.previewUrl}
-                  alt={att.file.name}
-                  className="w-8 h-8 object-cover rounded-lg"
-                />
-              ) : (
-                <FileText className="w-4 h-4 text-fg-tertiary" aria-hidden />
-              )}
-              <span className="text-xs text-fg-secondary max-w-[120px] truncate">
-                {att.file.name}
-              </span>
-              <button
-                type="button"
-                onClick={() => removeAttachment(att.id)}
-                aria-label={`Remove ${att.file.name}`}
-                className="absolute right-1.5 top-1.5 text-fg-tertiary hover:text-fg-primary"
-              >
-                <X className="w-3 h-3" />
-              </button>
-            </div>
-          ))}
-        </div>
-      )}
+      <PendingAttachmentList attachments={attachments} onRemove={onRemoveAttachment} />
 
       <form
         onSubmit={onSubmit}
@@ -136,9 +101,21 @@ export function ChatInput({
           ref={fileInputRef}
           type="file"
           multiple
+          accept={FILE_ACCEPT}
           className="hidden"
           onChange={(e) => {
-            handleFilesSelected(e.target.files);
+            onAddFiles(Array.from(e.target.files ?? []));
+            e.target.value = "";
+          }}
+        />
+        <input
+          ref={imageInputRef}
+          type="file"
+          multiple
+          accept="image/png,image/jpeg,image/gif,image/webp"
+          className="hidden"
+          onChange={(e) => {
+            onAddFiles(Array.from(e.target.files ?? []));
             e.target.value = "";
           }}
         />
@@ -161,19 +138,28 @@ export function ChatInput({
           {isAttachMenuOpen && (
             <div
               role="menu"
-              className="absolute bottom-full left-0 mb-2 w-48 bg-surface-panel/95 backdrop-blur-xl border border-border rounded-2xl shadow-xl shadow-black/20 p-1.5 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-2 duration-150"
+              className="absolute bottom-full left-0 mb-2 w-56 bg-surface-panel/95 backdrop-blur-xl border border-border rounded-2xl shadow-xl shadow-black/20 p-1.5 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-2 duration-150"
             >
               <button
                 type="button"
                 role="menuitem"
-                onClick={() => {
-                  setIsAttachMenuOpen(false);
-                  fileInputRef.current?.click();
-                }}
+                onClick={() => pickFiles(imageInputRef.current)}
+                className="w-full flex items-center gap-2.5 text-left text-sm text-fg-primary hover:bg-secondary rounded-xl px-3 py-2 transition-colors"
+              >
+                <ImagePlus className="w-4 h-4 text-fg-tertiary" aria-hidden />
+                Add images
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => pickFiles(fileInputRef.current)}
                 className="w-full flex items-center gap-2.5 text-left text-sm text-fg-primary hover:bg-secondary rounded-xl px-3 py-2 transition-colors"
               >
                 <Paperclip className="w-4 h-4 text-fg-tertiary" aria-hidden />
-                Upload file
+                <span>
+                  Add files
+                  <span className="block text-[11px] text-fg-tertiary">PDF, Word, code, text</span>
+                </span>
               </button>
             </div>
           )}
@@ -190,7 +176,9 @@ export function ChatInput({
             onChange={(e) => onChange(e.target.value)}
             onKeyDown={onKeyDown}
             onFocus={onFocus}
-            placeholder="Type a message..."
+            onPaste={handlePaste}
+            dir="auto"
+            placeholder="Ask anything, or attach a file…"
             aria-describedby="chat-input-hint"
             rows={1}
             disabled={disabled}
@@ -217,8 +205,8 @@ export function ChatInput({
         ) : (
           <button
             type="submit"
-            disabled={!value.trim() || disabled}
-            aria-label="Send message"
+            disabled={!canSend}
+            aria-label={isUploading ? "Waiting for uploads" : "Send message"}
             className="w-11 h-11 mb-0.5 bg-accent rounded-full flex items-center justify-center hover:bg-accent-hover active:scale-95 transition-all disabled:opacity-40 disabled:cursor-not-allowed shadow-[0_0_16px_-2px_var(--accent-glow)] flex-shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-strong"
           >
             <Send className="w-4 h-4 text-white" aria-hidden />
@@ -226,7 +214,9 @@ export function ChatInput({
         )}
       </form>
       {showHint && (
-        <p className="mt-2 text-xs text-center text-fg-faint">Shift+Enter for a new line</p>
+        <p className="mt-2 text-xs text-center text-fg-faint">
+          Shift+Enter for a new line · drop or paste files to attach
+        </p>
       )}
     </div>
   );

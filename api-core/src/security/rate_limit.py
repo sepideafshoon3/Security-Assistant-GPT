@@ -26,6 +26,9 @@ LOGIN_RATE_LIMIT = os.getenv("RATE_LIMIT_LOGIN", "5/minute")
 # Account creation: stops scripted mass-signup.
 SIGNUP_RATE_LIMIT = os.getenv("RATE_LIMIT_SIGNUP", "5/minute")
 CHAT_RATE_LIMIT = os.getenv("RATE_LIMIT_CHAT", "20/minute")
+# Exploit/PoC generation: same LLM cost as chat, plus it's the more
+# sensitive of the two -- tighter default.
+EXPLOIT_RATE_LIMIT = os.getenv("RATE_LIMIT_EXPLOIT", "10/minute")
 # Default for writes to conversations/projects (create, rename, delete).
 WRITE_RATE_LIMIT = os.getenv("RATE_LIMIT_WRITE", "30/minute")
 # Online-learning event ingestion (client -> API and service -> API).

@@ -19,6 +19,34 @@ from src.db.migrate import run_migrations
 from src.db.session import get_db
 from src.security.rate_limit import limiter
 
+# Settings a developer's api-core/.env may set (it's loaded when src.api.http
+# is imported) that would otherwise change what these tests observe.
+_ISOLATED_ENV = (
+    "LLM_MAX_TOKENS",
+    "MAX_OUTPUT_TOKENS",
+    "LLM_TEMPERATURE",
+    "LLM_TOP_P",
+    "PROMPT_MODE",
+    "MRROBOT_PROMPT_MODE",
+    "LLM_SUPPORTS_VISION",
+    "LLM_MAX_CONTEXT_CHARS",
+    "LLM_MAX_HISTORY_IMAGES",
+    "EMAIL_VERIFICATION",
+    "SMTP_HOST",
+    "SMTP_PORT",
+    "SMTP_USER",
+    "SMTP_PASSWORD",
+    "SMTP_FROM",
+    "SMTP_SECURITY",
+    "SIGNUP_ENABLED",
+)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_env(monkeypatch):
+    for name in _ISOLATED_ENV:
+        monkeypatch.delenv(name, raising=False)
+
 
 @pytest.fixture()
 def db_session_factory(tmp_path) -> Generator[sessionmaker, None, None]:
@@ -99,3 +127,41 @@ def auth_headers():
         return {"Authorization": f"Bearer {token}"}
 
     return _auth_headers
+
+
+@pytest.fixture()
+def exploit_client(client, db_session_factory, monkeypatch) -> TestClient:
+    """/exploit/* is off in the real app (ENABLE_EXPLOIT_ROUTER=0), so mount
+    its router on a separate app sharing the same DB and rate limiter, with
+    the LLM call stubbed out. ``client`` is requested so the main app (and
+    its .env/logging setup) is imported first and tokens from ``signup``
+    work here too."""
+    from fastapi import FastAPI
+    from slowapi import _rate_limit_exceeded_handler
+    from slowapi.errors import RateLimitExceeded
+
+    from src.api.routers import exploit
+    from src.api.schemas.schemas_exploit import ExploitLLMResponse
+
+    monkeypatch.setattr(
+        exploit,
+        "_synthesize_exploit_llm",
+        lambda req: ExploitLLMResponse(
+            exploit_files=[], run_instructions=[], notes="stubbed in tests"
+        ),
+    )
+
+    app = FastAPI()
+    app.state.limiter = limiter
+    app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
+    app.include_router(exploit.router)
+
+    def _override_get_db():
+        db = db_session_factory()
+        try:
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = _override_get_db
+    return TestClient(app)

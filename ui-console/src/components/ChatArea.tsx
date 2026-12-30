@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect, useLayoutEffect } from "react";
-import type { Conversation, Project } from "../App";
+import type { Conversation, MessageAttachment, Project } from "../App";
 import { ProjectSubmenu } from "./ProjectSubmenu";
 import {
   ShieldCheck,
@@ -8,9 +8,11 @@ import {
   PinOff,
   Pencil,
   Trash2,
-  Users,
-  Share2,
+  Check,
+  Upload,
 } from "lucide-react";
+import { uploadAttachment, deleteAttachment, getFriendlyErrorMessage } from "../api/chat";
+import type { PendingAttachment } from "./chat/Attachments";
 import { Greeting } from "./chat/Greeting";
 import { MessageBubble } from "./chat/MessageBubble";
 import { TypingIndicator } from "./chat/TypingIndicator";
@@ -38,7 +40,7 @@ import {
 interface ChatAreaProps {
   conversation: Conversation | null;
   projects: Project[];
-  onSendMessage: (text: string) => void;
+  onSendMessage: (text: string, attachments: MessageAttachment[]) => void;
   onResendMessage: (messageId: string) => void;
   onDeleteConversation: (id: string) => void;
   onRenameConversation: (id: string, title: string) => void;
@@ -80,16 +82,26 @@ export function ChatArea({
   // guessed constant that breaks once the input grows past it.
   const [inputBarHeight, setInputBarHeight] = useState(0);
 
+  const [pendingAttachments, setPendingAttachments] = useState<PendingAttachment[]>([]);
+  const [isDragging, setIsDragging] = useState(false);
+  const dragDepthRef = useRef(0);
+
   const messages = conversation?.messages ?? [];
   const [hasStarted, setHasStarted] = useState(messages.length > 0);
 
-  useEffect(() => {
+  // Reset per-conversation UI when another conversation is opened
+  // (adjusting state during render, as React recommends over an effect).
+  const [shownConversationId, setShownConversationId] = useState(conversation?.id);
+  if (conversation?.id !== shownConversationId) {
+    setShownConversationId(conversation?.id);
     setHasStarted((conversation?.messages?.length ?? 0) > 0);
-    prevRectRef.current = null;
     setShowScrollButton(false);
-    // Selecting a different conversation should always cancel any in-progress
-    // rename — otherwise a stale edit could get committed onto the wrong chat.
+    // Cancel any in-progress rename so it can't land on the wrong chat.
     setIsEditingTitle(false);
+  }
+
+  useEffect(() => {
+    prevRectRef.current = null;
   }, [conversation?.id]);
 
   useEffect(() => {
@@ -182,14 +194,113 @@ export function ChatArea({
     });
   }, [hasStarted]);
 
+  const MAX_FILES = 10;
+  const MAX_BYTES = 10 * 1024 * 1024;
+
+  const updatePending = (localId: string, patch: Partial<PendingAttachment>) =>
+    setPendingAttachments((prev) =>
+      prev.map((a) => (a.localId === localId ? { ...a, ...patch } : a)),
+    );
+
+  const addFiles = (files: File[]) => {
+    if (files.length === 0) return;
+    const room = Math.max(0, MAX_FILES - pendingAttachments.length);
+    const accepted = files.slice(0, room);
+    const entries: PendingAttachment[] = accepted.map((file) => ({
+      localId: `att-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+      file,
+      previewUrl: file.type.startsWith("image/") ? URL.createObjectURL(file) : undefined,
+      status: "uploading",
+    }));
+    if (files.length > room) {
+      entries.push(
+        ...files.slice(room, room + 1).map((file) => ({
+          localId: `att-${Date.now()}-over`,
+          file,
+          status: "error" as const,
+          error: `Up to ${MAX_FILES} files per message`,
+        })),
+      );
+    }
+    setPendingAttachments((prev) => [...prev, ...entries]);
+
+    for (const entry of entries) {
+      if (entry.status === "error") continue;
+      if (entry.file.size > MAX_BYTES) {
+        updatePending(entry.localId, { status: "error", error: "Larger than 10 MB" });
+        continue;
+      }
+      uploadAttachment(entry.file)
+        .then((att) =>
+          updatePending(entry.localId, {
+            status: "ready",
+            uploaded: {
+              id: att.id,
+              filename: att.filename,
+              contentType: att.content_type,
+              sizeBytes: att.size_bytes,
+              kind: att.kind,
+              previewUrl: entry.previewUrl,
+            },
+          }),
+        )
+        .catch((err) =>
+          updatePending(entry.localId, {
+            status: "error",
+            error: getFriendlyErrorMessage(err),
+          }),
+        );
+    }
+  };
+
+  const removeAttachment = (localId: string) => {
+    setPendingAttachments((prev) => {
+      const target = prev.find((a) => a.localId === localId);
+      if (target?.previewUrl) URL.revokeObjectURL(target.previewUrl);
+      if (target?.uploaded) void deleteAttachment(target.uploaded.id);
+      return prev.filter((a) => a.localId !== localId);
+    });
+  };
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (isLoading) return;
+    if (pendingAttachments.some((a) => a.status === "uploading")) return;
     const trimmed = inputValue.trim();
-    if (!trimmed) return;
+    const ready = pendingAttachments
+      .filter((a) => a.status === "ready" && a.uploaded)
+      .map((a) => a.uploaded as MessageAttachment);
+    if (!trimmed && ready.length === 0) return;
 
     triggerStart();
-    onSendMessage(trimmed);
+    onSendMessage(trimmed, ready);
     setInputValue("");
+    // Sent previews stay alive (the message bubble shows them); failed ones go.
+    pendingAttachments
+      .filter((a) => a.status === "error" && a.previewUrl)
+      .forEach((a) => URL.revokeObjectURL(a.previewUrl as string));
+    setPendingAttachments([]);
+  };
+
+  const hasFiles = (e: React.DragEvent) => Array.from(e.dataTransfer.types).includes("Files");
+
+  const handleDragEnter = (e: React.DragEvent) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dragDepthRef.current += 1;
+    setIsDragging(true);
+  };
+  const handleDragLeave = (e: React.DragEvent) => {
+    if (!hasFiles(e)) return;
+    dragDepthRef.current = Math.max(0, dragDepthRef.current - 1);
+    if (dragDepthRef.current === 0) setIsDragging(false);
+  };
+  const handleDrop = (e: React.DragEvent) => {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    dragDepthRef.current = 0;
+    setIsDragging(false);
+    addFiles(Array.from(e.dataTransfer.files));
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
@@ -226,7 +337,20 @@ export function ChatArea({
 
   return (
     <>
-      <main className="flex-1 min-w-0 flex flex-col bg-background relative">
+      <main
+        className="flex-1 min-w-0 flex flex-col bg-background relative"
+        onDragEnter={handleDragEnter}
+        onDragOver={(e) => hasFiles(e) && e.preventDefault()}
+        onDragLeave={handleDragLeave}
+        onDrop={handleDrop}
+      >
+        {isDragging && (
+          <div className="absolute inset-0 z-40 m-3 rounded-3xl border-2 border-dashed border-accent-hover/60 bg-surface-panel/70 backdrop-blur-sm flex flex-col items-center justify-center gap-2 pointer-events-none">
+            <Upload className="w-8 h-8 text-accent-hover" aria-hidden />
+            <p className="text-fg-primary">Drop files to attach</p>
+            <p className="text-xs text-fg-tertiary">Images, PDF, Word, code and text files</p>
+          </div>
+        )}
         <div className="h-16 bg-surface-elevated/80 backdrop-blur-xl border-b border-border flex items-center justify-between px-3 sm:px-6 shadow-sm gap-2">
           <div className="flex items-center gap-2 sm:gap-3 min-w-0">
             <div className="w-9 h-9 sm:w-10 sm:h-10 shrink-0 bg-accent rounded-xl flex items-center justify-center shadow-lg shadow-accent/20">
@@ -256,7 +380,7 @@ export function ChatArea({
                     aria-label="Save name"
                     className="p-1 rounded text-fg-tertiary hover:text-fg-primary hover:bg-secondary transition-colors shrink-0"
                   >
-                    {/* <Check className="w-4 h-4" aria-hidden /> */}
+                    <Check className="w-4 h-4" aria-hidden />
                   </button>
                 </div>
               ) : (
@@ -284,15 +408,6 @@ export function ChatArea({
 
           {conversation && (
             <div className="flex items-center gap-1 sm:gap-2 shrink-0">
-              <button
-                aria-label="Share conversation"
-                disabled
-                title="Coming soon"
-                className="text-fg-tertiary hover:text-fg-primary transition-colors p-2 hover:bg-secondary rounded-lg focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-accent-hover disabled:opacity-40 disabled:hover:bg-transparent disabled:hover:text-fg-tertiary disabled:cursor-not-allowed"
-              >
-                <Share2 className="w-5 h-5" aria-hidden />
-              </button>
-
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <button
@@ -326,16 +441,6 @@ export function ChatArea({
                     onAssign={(projectId) => onSetConversationProject(conversation.id, projectId)}
                     onCreateProject={onCreateProject}
                   />
-                  {/* Group data model + share-link endpoint don't exist on the
-                   backend yet. */}
-                  <DropdownMenuItem disabled title="Coming soon">
-                    <Users className="w-3.5 h-3.5" aria-hidden />
-                    Add to group
-                  </DropdownMenuItem>
-                  <DropdownMenuItem disabled title="Coming soon">
-                    <Share2 className="w-3.5 h-3.5" aria-hidden />
-                    Share
-                  </DropdownMenuItem>
                 </DropdownMenuContent>
               </DropdownMenu>
             </div>
@@ -403,6 +508,9 @@ export function ChatArea({
                 disabled={isLoading}
                 isGenerating={isLoading}
                 onStop={() => conversation && onStopGenerating?.(conversation.id)}
+                attachments={pendingAttachments}
+                onAddFiles={addFiles}
+                onRemoveAttachment={removeAttachment}
               />
             </div>
           </div>

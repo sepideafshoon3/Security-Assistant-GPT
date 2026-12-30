@@ -17,11 +17,13 @@ of the prompt surface.
 
 from __future__ import annotations
 
-TITLE_GEN_VERSION = "1.0.0"
+TITLE_GEN_VERSION = "2.0.0"
 
 TITLE_GEN_SYSTEM_PROMPT = (
-    "Provide a very short title (maximum 5 words) for this conversation. "
-    "Return only the title."
+    "Your only task now: write a short title (2 to 6 words) for a conversation "
+    "that starts with the user message below. Use the same language as the "
+    "message. Reply with the title only: no quotes, no trailing punctuation, "
+    "no prefix like 'Title:', and do not answer the message itself."
 )
 
 

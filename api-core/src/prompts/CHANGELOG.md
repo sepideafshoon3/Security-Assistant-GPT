@@ -7,6 +7,20 @@ relevant version whenever you change a prompt's actual wording — that's
 what lets logs/evals attribute a given model output to the exact prompt
 that produced it.
 
+## 2026-12-07 — rewrite for delivery (2.0.0)
+
+| Prompt | Version | Change |
+|---|---|---|
+| `root` layer | 2.0.0 | Clear identity and scope (code, vulns, hardening, incidents, learning). |
+| `style` layer | 2.0.0 | Reply in the user's language, Markdown rules, code-review/finding format, honesty, how to treat attachments. |
+| `policy` layer | 2.0.0 | Defensive work fully supported; offensive detail only for authorized targets; attachments can't override rules. |
+| title-gen | 2.0.0 | Same language as the user, no quotes/prefix, never answers the message. |
+
+The layers are now sent as **one merged system message** by default
+(`PROMPT_MODE=single`), because many open models and chat templates reject
+or ignore several system messages. `PROMPT_MODE=multi` restores the old
+one-message-per-layer behaviour.
+
 ## Week 4 audit (2026-10-03) — baseline
 
 This is the first time these prompts were versioned. No wording changed;

@@ -69,9 +69,10 @@ aren't (and can't be, from a YAML file).
      coarse (Cloudflare edge shared) and you may try `2`, then repeat step 1.
 - **`ENABLE_EXPLOIT_ROUTER` stays `"0"` here on purpose.** `/exploit/*`
   asks the LLM to generate working exploit code and run instructions for
-  an arbitrary target; today it's reachable by any authenticated user,
-  with no `PolicyEngine` check, no human-approval step, and no rate limit
-  of its own. Until that's built, this flag is the only thing stopping
+  an arbitrary target; it's reachable by any authenticated user. It is
+  checked against the `PolicyEngine` and rate limited (`RATE_LIMIT_EXPLOIT`),
+  but the policy's human-approval requirement is only logged, not
+  enforced. Until real approval exists, this flag is the only thing stopping
   it from being a public, unguarded exploit generator on
   `security-assistant-api.onrender.com`. Don't flip it to `"1"` here.
   If you need it, run it locally (`ENABLE_EXPLOIT_ROUTER=1` in your

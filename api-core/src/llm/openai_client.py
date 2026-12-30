@@ -216,8 +216,11 @@ def log_method(func):
             cls_name = func.__module__
             log = logger
         method_name = func.__name__
+        # Truncated: args carry whole conversations, attachment text and
+        # base64 images, which must not be copied into the log in full.
         log.info(
-            f"[ENTER] {cls_name}.{method_name}  args={args[1:]!r}  kwargs={kwargs!r}"
+            f"[ENTER] {cls_name}.{method_name}  args={args[1:]!r:.300}  "
+            f"kwargs={kwargs!r:.300}"
         )
         try:
             result = func(*args, **kwargs)
@@ -229,6 +232,69 @@ def log_method(func):
             raise
 
     return wrapper
+
+
+def prompt_mode() -> str:
+    from src.prompts.layers.secure_chat import _env_prompt_mode
+
+    return _env_prompt_mode()
+
+
+def _merge_content(a: Any, b: Any) -> Any:
+    if isinstance(a, str) and isinstance(b, str):
+        return f"{a}\n\n{b}"
+    parts_a = [{"type": "text", "text": a}] if isinstance(a, str) else list(a)
+    parts_b = [{"type": "text", "text": b}] if isinstance(b, str) else list(b)
+    return parts_a + parts_b
+
+
+def normalize_chat_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Shape the message list so any chat template accepts it.
+
+    In single prompt mode all system content goes first as one message, and
+    consecutive turns with the same role are merged (several templates, e.g.
+    Mistral/Gemma style, require strict user/assistant alternation).
+    """
+    if prompt_mode() == "multi":
+        return list(messages)
+    system = [m["content"] for m in messages if m.get("role") == "system"]
+    rest = [m for m in messages if m.get("role") != "system"]
+    out: list[dict[str, Any]] = []
+    if system:
+        out.append({"role": "system", "content": "\n\n".join(str(s) for s in system)})
+    for m in rest:
+        if (
+            out
+            and out[-1]["role"] == m.get("role")
+            and m.get("role")
+            in {
+                "user",
+                "assistant",
+            }
+        ):
+            out[-1] = {
+                "role": m["role"],
+                "content": _merge_content(out[-1]["content"], m.get("content", "")),
+            }
+        else:
+            out.append(dict(m))
+    return out
+
+
+def to_responses_input(message: dict[str, Any]) -> dict[str, Any]:
+    """Chat-Completions message -> Responses API input item (content parts
+    use different type names there)."""
+    content = message.get("content")
+    if not isinstance(content, list):
+        return message
+    parts: list[dict[str, Any]] = []
+    for p in content:
+        if p.get("type") == "text":
+            parts.append({"type": "input_text", "text": p.get("text", "")})
+        elif p.get("type") == "image_url":
+            url = (p.get("image_url") or {}).get("url", "")
+            parts.append({"type": "input_image", "image_url": url})
+    return {"role": message.get("role"), "content": parts}
 
 
 class OpenAILLMAdvisor:
@@ -1965,15 +2031,17 @@ class OpenAILLMAdvisor:
             engine = get_router().get_prompt_engine(provider)
         except Exception:
             engine = None
-        return build_secure_chat_messages(
-            conversation_messages=messages,
-            security_mode=True,
-            api_system_prompt=api_system_prompt,
-            api_user_message=api_user_message,
-            dark_recon_ctx=dark_recon_ctx,
-            mode="multi",
-            engine=engine,
-            provider=provider,
+        return normalize_chat_messages(
+            build_secure_chat_messages(
+                conversation_messages=messages,
+                security_mode=True,
+                api_system_prompt=api_system_prompt,
+                api_user_message=api_user_message,
+                dark_recon_ctx=dark_recon_ctx,
+                mode=prompt_mode(),
+                engine=engine,
+                provider=provider,
+            )
         )
 
     @log_method
@@ -2010,6 +2078,17 @@ class OpenAILLMAdvisor:
                 c = sm.get("content", "")
                 if isinstance(c, str) and len(c) > 50_000:
                     sm["content"] = c[:50_000] + "...[TRUNCATED]"
+                elif isinstance(c, list):
+                    # Never write base64 image data into the log.
+                    sm["content"] = [
+                        (
+                            p
+                            if p.get("type") == "text"
+                            else {"type": p.get("type"), "omitted": True}
+                        )
+                        for p in c
+                        if isinstance(p, dict)
+                    ]
                 safe_messages.append(sm)
 
             self.llm_logger.info(
@@ -2069,7 +2148,7 @@ class OpenAILLMAdvisor:
         )
 
         model_name = self._get_model_name()
-        max_out = max(1, min(int(self.config.max_tokens or 4096), 8192))
+        max_out = max(1, int(self.config.max_tokens or 4096))
         sys_count = sum(1 for m in all_msgs if m.get("role") == "system")
         approx_chars = sum(len(str(m.get("content") or "")) for m in all_msgs)
         self._log.info(
@@ -2117,9 +2196,7 @@ class OpenAILLMAdvisor:
                 content = m.get("content", "")
                 if role == "system":
                     instructions_parts.append(content)
-                    input_msgs.append(m)
-                else:
-                    input_msgs.append(m)
+                input_msgs.append(to_responses_input(m))
 
             instructions = "\n\n".join(instructions_parts).strip()
 
@@ -2401,7 +2478,7 @@ class OpenAILLMAdvisor:
             for m in all_msgs:
                 if m.get("role") == "system":
                     instructions_parts.append(m.get("content", ""))
-                input_msgs.append(m)
+                input_msgs.append(to_responses_input(m))
             instructions = "\n\n".join(instructions_parts).strip()
 
             create_kwargs: dict[str, Any] = {
